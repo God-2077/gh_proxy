@@ -99,6 +99,20 @@ bool SplitHeaderLine(const std::string& line, std::string* name, std::string* va
   return true;
 }
 
+// True when |name| is overridden by one of the extra header lines, so the
+// client-supplied header must be dropped in favour of the injected one.
+bool IsExtraHeaderName(const std::string& name, const std::vector<std::string>& extraHeaders) {
+  for (size_t i = 0; i < extraHeaders.size(); ++i) {
+    std::string extraName;
+    std::string extraValue;
+    if (SplitHeaderLine(extraHeaders[i], &extraName, &extraValue) &&
+        IEquals(extraName, name)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // Rewrites an absolute-form target ("http://host/path?q=1") to origin-form
 // ("/path?q=1"). Other targets are returned unchanged.
 std::string NormalizeTarget(const std::string& target) {
@@ -221,7 +235,8 @@ bool ReadRequestHead(Stream& client, std::string* head, std::string* extra,
 }
 
 std::string RewriteRequestHead(const std::string& head, const std::string& hostHeader,
-                               bool* is_upgrade, std::string* err) {
+                               bool* is_upgrade, std::string* err,
+                               const std::vector<std::string>& extraHeaders) {
   std::string localErr;
   if (err == nullptr) err = &localErr;
   err->clear();
@@ -274,6 +289,7 @@ std::string RewriteRequestHead(const std::string& head, const std::string& hostH
       continue;
     }
     if (IEquals(name, "Proxy-Connection")) continue;
+    if (IsExtraHeaderName(name, extraHeaders)) continue;
     if (IEquals(name, "Connection")) {
       connectionSeen = true;
       if (upgrade) {
@@ -289,6 +305,9 @@ std::string RewriteRequestHead(const std::string& head, const std::string& hostH
 
   if (!hostSeen && !hostHeader.empty()) {
     headers.insert(headers.begin(), "Host: " + hostHeader);
+  }
+  for (size_t i = 0; i < extraHeaders.size(); ++i) {
+    if (!extraHeaders[i].empty()) headers.push_back(extraHeaders[i]);
   }
   if (upgrade) {
     if (!connectionSeen) headers.push_back("Connection: Upgrade");

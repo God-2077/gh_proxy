@@ -28,6 +28,7 @@ namespace gh {
 
 inline constexpr const char* kVersion = "1.0.0";
 inline constexpr const char* kDefaultMirror = "gh.example.com";
+inline constexpr const char* kDefaultMirrorToken = "";
 inline constexpr const wchar_t* kSingletonName = L"Local\\gh_proxy_singleton_v1";
 
 enum ExitCode : int {

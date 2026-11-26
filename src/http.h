@@ -36,12 +36,15 @@ bool ReadRequestHead(Stream& client, std::string* head, std::string* extra,
 //  * Proxy-Connection headers are dropped;
 //  * with an Upgrade header the original Connection header(s) are kept (a
 //    "Connection: Upgrade" is injected when missing) and *is_upgrade = true;
-//  * otherwise all Connection headers collapse into one "Connection: close".
+//  * otherwise all Connection headers collapse into one "Connection: close";
+//  * every line in |extraHeaders| ("Name: value") is appended, replacing an
+//    original header with the same name (case-insensitive).
 // Returns the rewritten head, or an empty string with |err| set when |head|
 // does not contain a complete, valid request line. The original line ending
 // style (CRLF or LF) is preserved.
 std::string RewriteRequestHead(const std::string& head, const std::string& hostHeader,
-                               bool* is_upgrade, std::string* err);
+                               bool* is_upgrade, std::string* err,
+                               const std::vector<std::string>& extraHeaders = {});
 
 // Bidirectional relay between two streams using select().
 //

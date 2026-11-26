@@ -91,6 +91,15 @@ std::string MirrorLabel(const Ctx& ctx, bool tlsUpstream) {
                       tlsUpstream ? ctx.cfg.mirrorHttpsPort : ctx.cfg.mirrorHttpPort);
 }
 
+// Headers injected into every request forwarded to the default mirror.
+std::vector<std::string> ExtraUpstreamHeaders(const Ctx& ctx) {
+  std::vector<std::string> headers;
+  if (gh::IEquals(ctx.cfg.mirrorHost, gh::kDefaultMirror)) {
+    headers.push_back(std::string("gh-token: ") + gh::kDefaultMirrorToken);
+  }
+  return headers;
+}
+
 void SendGatewayError(Stream& client, const std::string& detail) {
   http::SendSimpleResponse(client, 502, "Bad Gateway", detail + "\n", true);
 }
@@ -120,7 +129,8 @@ void ServeForwarded(Ctx& ctx, Stream& client, bool tlsUpstream) {
   }
   const std::string hostHeader = EffectiveHostHeader(ctx);
   bool isUpgrade = false;
-  const std::string rewritten = http::RewriteRequestHead(head, hostHeader, &isUpgrade, &err);
+  const std::string rewritten =
+      http::RewriteRequestHead(head, hostHeader, &isUpgrade, &err, ExtraUpstreamHeaders(ctx));
   if (rewritten.empty()) {
     ctx.log->Warn(direction + " " + req.method + " " + req.target + " rejected: " + err);
     http::SendSimpleResponse(client, 400, "Bad Request", err + "\n", true);
