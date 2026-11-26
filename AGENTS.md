@@ -32,7 +32,7 @@ the C++ tests are plain binaries using local check macros (no gtest).
 
 - `./build/unit_tests.exe` - foundation tests (log/win_util/hosts/dns/net); only
   touches `build/tmp`.
-- `./build/http_tests.exe` - HTTP head parsing, rewriting, relay (54 checks).
+- `./build/http_tests.exe` - HTTP head parsing, rewriting, relay (56 checks).
 - `node tests/run_e2e.js` - needs the built root `gh_proxy.exe`, Node, and Git
   for Windows `bash` + `openssl`. No admin. Creates a test `CN=github.com` cert
   in `CurrentUser\My`, runs a mock upstream on 28080/28443/28022 and the proxy on
@@ -93,6 +93,9 @@ the C++ tests are plain binaries using local check macros (no gtest).
   (`src/hosts.cpp:11`), leaf subject `CN=github.com`, CA subject
   `CN=gh_proxy Local Root CA (github.com)`, and `cert_state.txt` keys parsed by
   `cert_store.cpp`. Update tests/README together if these change.
+- Requests to the exact default mirror inject `gh-token: kDefaultMirrorToken`
+  (`common.h`, `proxy.cpp`), replacing any client-supplied `gh-token`; a custom
+  `--mirror-host` gets no token. `http_tests.cpp` asserts both behaviors.
 - Style: 2-space C++17, helpers in anonymous namespaces, errors propagated as
   `bool/int` plus `std::string* err`. User-facing CLI/log text is mostly Chinese;
   code comments and C++ test output are English.
