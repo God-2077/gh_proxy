@@ -249,13 +249,14 @@ void TestRewriteRequestHead() {
   {
     bool upgrade = false;
     std::string err;
-    const std::vector<std::string> extra = {std::string("gh-token: ") + gh::kDefaultMirrorToken};
+    const std::string token = gh::kDefaultMirrorToken;
+    const std::vector<std::string> extra = {"gh-token: " + token};
     const std::string out = gh::http::RewriteRequestHead(
         "GET /a HTTP/1.1\r\nHost: github.com\r\nUser-Agent: ua\r\n\r\n", "gh.example.com",
         &upgrade, &err, extra);
     CheckEq(out,
-            "GET /a HTTP/1.1\r\nHost: gh.example.com\r\nUser-Agent: ua\r\n"
-            "gh-token: \r\nConnection: close\r\n\r\n",
+            "GET /a HTTP/1.1\r\nHost: gh.example.com\r\nUser-Agent: ua\r\ngh-token: " + token +
+                "\r\nConnection: close\r\n\r\n",
             "rewrite: extra header is appended");
   }
   {

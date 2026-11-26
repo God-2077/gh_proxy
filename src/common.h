@@ -24,11 +24,21 @@
 #include <string>
 #include <vector>
 
+#if __has_include("build_config.h")
+#include "build_config.h"
+#endif
+#ifndef GH_PROXY_MIRROR
+#define GH_PROXY_MIRROR ""
+#endif
+#ifndef GH_PROXY_TOKEN
+#define GH_PROXY_TOKEN ""
+#endif
+
 namespace gh {
 
 inline constexpr const char* kVersion = "1.0.0";
-inline constexpr const char* kDefaultMirror = "gh.example.com";
-inline constexpr const char* kDefaultMirrorToken = "";
+inline constexpr const char* kDefaultMirror = GH_PROXY_MIRROR;
+inline constexpr const char* kDefaultMirrorToken = GH_PROXY_TOKEN;
 inline constexpr const wchar_t* kSingletonName = L"Local\\gh_proxy_singleton_v1";
 
 enum ExitCode : int {

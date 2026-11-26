@@ -91,10 +91,13 @@ std::string MirrorLabel(const Ctx& ctx, bool tlsUpstream) {
                       tlsUpstream ? ctx.cfg.mirrorHttpsPort : ctx.cfg.mirrorHttpPort);
 }
 
-// Headers injected into every request forwarded to the default mirror.
+// Headers injected into every request forwarded to the compiled default mirror.
 std::vector<std::string> ExtraUpstreamHeaders(const Ctx& ctx) {
   std::vector<std::string> headers;
-  if (gh::IEquals(ctx.cfg.mirrorHost, gh::kDefaultMirror)) {
+  const bool hasDefaultMirror = gh::kDefaultMirror[0] != '\0';
+  const bool hasDefaultToken = gh::kDefaultMirrorToken[0] != '\0';
+  if (hasDefaultMirror && hasDefaultToken &&
+      gh::IEquals(ctx.cfg.mirrorHost, gh::kDefaultMirror)) {
     headers.push_back(std::string("gh-token: ") + gh::kDefaultMirrorToken);
   }
   return headers;

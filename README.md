@@ -1,10 +1,10 @@
 # gh_proxy — GitHub 本地代理（Windows / C++）
 
-`gh_proxy.exe` 在 Windows 本机把 `github.com` 透明地指向 `gh.example.com` 镜像：
+`gh_proxy.exe` 在 Windows 本机把 `github.com` 透明地指向构建时配置的默认镜像（例如 `gh.example.com`）：
 
 | 本机端口 | 行为 |
 |---|---|
-| 80 | 明文 HTTP 反向代理：读取请求头，把 `Host` 改写为 `gh.example.com` 后转发到镜像 80 端口 |
+| 80 | 明文 HTTP 反向代理：读取请求头，把 `Host` 改写为默认镜像后转发到镜像 80 端口 |
 | 443 | 本地 TLS 终止（MITM）：用本地 CA 给 `github.com` 签发的叶证书与客户端握手，解密后以 HTTP/1.1 + 改写后的 Host 转发到镜像 443（真实校验镜像证书） |
 | 22 | 原始 TCP 双向中继到真实 `github.com:22`，用绕过 hosts 的 DNS 解析真实 IP，SSH 主机密钥不变 |
 
@@ -12,7 +12,7 @@ hosts 中写入受管块 `127.0.0.1 github.com`，程序退出时自动恢复（
 
 ## 为什么 443 要做 TLS 终止？
 
-`gh.example.com` 由 TencentEdgeOne 终止 TLS，证书只对 `gh.example.com` 签发；用 `github.com` 作为 SNI 做纯 TCP 转发时客户端证书校验必然失败，而且 TLS 里的 Host 头不终止加密就无法改写。因此默认模式会安装一个**本地根 CA**（仅本机、可一键卸载），签发 `CN=github.com` 叶证书完成 MITM。
+默认镜像（如 `gh.example.com`）通常由 CDN 终止 TLS，证书只对该镜像域名签发；用 `github.com` 作为 SNI 做纯 TCP 转发时客户端证书校验必然失败，而且 TLS 里的 Host 头不终止加密就无法改写。因此默认模式会安装一个**本地根 CA**（仅本机、可一键卸载），签发 `CN=github.com` 叶证书完成 MITM。
 
 如果不想安装根证书，可使用 `--transparent`：443 仅做 TCP 透传，不装证书，但 HTTPS 客户端会报证书错误，需要 `curl -k` / `git http.sslVerify=false` 才能用。
 
@@ -21,13 +21,28 @@ hosts 中写入受管块 `127.0.0.1 github.com`，程序退出时自动恢复（
 - Windows 10/11 x64（已在 Windows 11 26200 验证）。
 - 管理员权限（修改 hosts、安装/卸载根证书需要 UAC 确认）。
 - 构建：MinGW-w64 g++（C++17），已在 g++ 16.2.0 验证；不需要 MSVC/CMake。
-- 运行：PowerShell 5.1（证书管理脚本）、Windows Schannel。
+- 构建/运行：Windows PowerShell 5.1（生成本地构建配置、证书管理脚本）、Windows Schannel。
 
 ## 构建
 
+首次构建前，把 `.env.example` 复制为 `.env` 并填入默认镜像与 Token：
+
+```bat
+copy .env.example .env
+```
+
+```ini
+# 必填：编译进二进制的默认上游镜像（不含协议和端口）
+GH_PROXY_MIRROR=gh.example.com
+# 可选：仅发送给默认镜像的 gh-token；留空则不注入该请求头
+GH_PROXY_TOKEN=
+```
+
+同名进程环境变量优先于 `.env`。`build.bat` 会调用 `scripts/gen-build-config.ps1` 生成 `src/build_config.h`，把两个值编译进 `gh_proxy.exe`；缺少 `GH_PROXY_MIRROR` 时构建直接失败。运行时仍可用 `--mirror-host` 覆盖镜像（此时不会发送 `gh-token`）。
+
 ```bat
 build.bat          :: 生成 gh_proxy.exe（静态链接，仅依赖系统 DLL），并构建可用的单元测试二进制
-build.bat clean    :: 清理构建产物
+build.bat clean    :: 清理构建产物（含生成的 src\\build_config.h）
 ```
 
 快速测试（不需要管理员）：
@@ -90,7 +105,7 @@ gh_proxy.exe uninstall         :: 两者都移除
 ```
 --http-port N / --https-port N / --ssh-port N     本机监听端口（默认 80/443/22）
 --bind ADDR                                      监听地址（默认 127.0.0.1）
---mirror-host H                                  镜像主机（默认 gh.example.com）
+--mirror-host H                                  镜像主机（默认取构建时 GH_PROXY_MIRROR）
 --mirror-http-port N / --mirror-https-port N     镜像端口（默认 80/443）
 --sni NAME / --host-header NAME                  上游 SNI / 改写后的 Host（默认镜像主机）
 --ssh-upstream H:P                               22 转发目标（默认 github.com:22）
@@ -130,7 +145,7 @@ gh_proxy.exe uninstall         :: 两者都移除
 ## 工作原理与实现要点
 
 - 进程模型：每个监听器一个 accept 线程，每条连接一个会话线程（默认上限 256）。
-- HTTP 语义：每个客户端连接对应一次上游连接、一个请求；请求头改写为 `Host: gh.example.com` 并强制 `Connection: close`（`Upgrade` 请求例外），随后字节级透传。因此支持请求体、chunked、`Expect: 100-continue`、大文件流式下载。代价是不复用上游 keep-alive：git clone/pull/push 无影响，浏览器每个请求会多一次握手（镜像网页本身可用性有限，见下）。
+- HTTP 语义：每个客户端连接对应一次上游连接、一个请求；请求头改写为 `Host: <默认镜像>` 并强制 `Connection: close`（`Upgrade` 请求例外），随后字节级透传。因此支持请求体、chunked、`Expect: 100-continue`、大文件流式下载。代价是不复用上游 keep-alive：git clone/pull/push 无影响，浏览器每个请求会多一次握手（镜像网页本身可用性有限，见下）。
 - 443 上游用 Schannel 做客户端，默认用 Windows 根存储校验证书链 + 主机名。
 - 22 端口：默认用原始 UDP DNS 查询绕过 hosts 得到 `github.com` 真实 IP；失败回退 `DnsQuery(NO_HOSTS_FILE)`；可用 `--ssh-ip` 手动指定。
 - hosts 写入：受管块标记 + 原子替换，保留原有内容与行尾风格；修改后刷新 DNS 缓存。

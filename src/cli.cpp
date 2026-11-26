@@ -49,7 +49,11 @@ void PrintHelp() {
   std::puts("  --https-port N         本机 HTTPS 端口 (默认 443)");
   std::puts("  --ssh-port N           本机 SSH 端口 (默认 22)");
   std::puts("  --bind ADDR            监听地址 (默认 127.0.0.1)");
-  std::printf("  --mirror-host H        上游镜像 (默认 %s)\n", gh::kDefaultMirror);
+  if (gh::kDefaultMirror[0] != '\0') {
+    std::printf("  --mirror-host H        上游镜像 (默认 %s)\n", gh::kDefaultMirror);
+  } else {
+    std::puts("  --mirror-host H        上游镜像（构建时未配置默认值，必须指定）");
+  }
   std::puts("  --mirror-http-port N   镜像 HTTP 端口 (默认 80)");
   std::puts("  --mirror-https-port N  镜像 HTTPS 端口 (默认 443)");
   std::puts("  --sni NAME             上游 TLS SNI (默认 mirror-host)");
@@ -220,6 +224,10 @@ bool Parse(int argc, char** argv, Config* cfg, std::string* err) {
                      sub == "uninstall-hosts" || sub == "uninstall-cert";
   if (!known) {
     *err = "未知子命令: " + sub;
+    return false;
+  }
+  if (cfg->mirrorHost.empty() && (sub == "run" || sub == "check")) {
+    *err = "未配置默认镜像：请在构建时设置 GH_PROXY_MIRROR（或 .env），或使用 --mirror-host 指定";
     return false;
   }
   if (cfg->sni.empty()) cfg->sni = cfg->mirrorHost;

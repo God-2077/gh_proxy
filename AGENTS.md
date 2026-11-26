@@ -15,7 +15,14 @@ real GitHub. It is a hosts-based reverse proxy, not a forward proxy: no CONNECT
 - From the repo root: `build.bat` in cmd, or `cmd //c build.bat` in Git Bash
   (plain `cmd /c` gets path-mangled by MSYS).
 - Outputs `gh_proxy.exe` in the repo root plus `build\unit_tests.exe` and
-  `build\http_tests.exe`. `build.bat clean` removes the executables.
+  `build\http_tests.exe`. `build.bat clean` removes the executables and the
+  generated `src\build_config.h`.
+- Build config: `.env` at the repo root supplies `GH_PROXY_MIRROR` (required) and
+  `GH_PROXY_TOKEN` (optional); process environment variables override `.env`.
+  `scripts/gen-build-config.ps1` turns them into `src\build_config.h`
+  (gitignored), and `common.h` exposes them as `kDefaultMirror` /
+  `kDefaultMirrorToken`. Copy `.env.example` to `.env` before building; a missing
+  mirror aborts the build. `src\build_config.h` is regenerated on every build.
 - `build.bat` compiles the explicit `SRCS` list and links the `LIBSRCS` list into
   both test binaries. When adding/removing a `src/*.cpp`, update both lists.
   New Win32 imports go in `LDFLAGS` (already includes ws2_32, secur32, crypt32,
@@ -93,9 +100,10 @@ the C++ tests are plain binaries using local check macros (no gtest).
   (`src/hosts.cpp:11`), leaf subject `CN=github.com`, CA subject
   `CN=gh_proxy Local Root CA (github.com)`, and `cert_state.txt` keys parsed by
   `cert_store.cpp`. Update tests/README together if these change.
-- Requests to the exact default mirror inject `gh-token: kDefaultMirrorToken`
-  (`common.h`, `proxy.cpp`), replacing any client-supplied `gh-token`; a custom
-  `--mirror-host` gets no token. `http_tests.cpp` asserts both behaviors.
+- Requests to the exact compiled-in default mirror inject
+  `gh-token: kDefaultMirrorToken` (`common.h`, `proxy.cpp`), replacing any
+  client-supplied `gh-token`; a custom `--mirror-host` or an empty compiled token
+  gets no token. `http_tests.cpp` asserts header replacement/append behavior.
 - Style: 2-space C++17, helpers in anonymous namespaces, errors propagated as
   `bool/int` plus `std::string* err`. User-facing CLI/log text is mostly Chinese;
   code comments and C++ test output are English.
