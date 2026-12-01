@@ -1,6 +1,6 @@
 # gh_proxy — GitHub 本地代理（Windows / C++）
 
-`gh_proxy.exe` 在 Windows 本机把 `github.com` 透明地指向构建时配置的默认镜像（例如 `gh.example.com`）：
+`gh_proxy.exe` 在 Windows 本机把 `github.com` 透明地指向构建时配置的默认镜像（例如 `gh.example.com`）。可选配置下，还会代理 GitHub 的静态资源、头像和图片域名：`github.githubassets.com`、`avatars.githubusercontent.com`、`camo.githubusercontent.com`。
 
 | 本机端口 | 行为 |
 |---|---|
@@ -8,7 +8,7 @@
 | 443 | 本地 TLS 终止（MITM）：用本地 CA 给 `github.com` 签发的叶证书与客户端握手，解密后以 HTTP/1.1 + 改写后的 Host 转发到镜像 443（真实校验镜像证书） |
 | 22 | 原始 TCP 双向中继到真实 `github.com:22`，用绕过 hosts 的 DNS 解析真实 IP，SSH 主机密钥不变 |
 
-hosts 中写入受管块 `127.0.0.1 github.com`，程序退出时自动恢复（可 `--keep-hosts` 保留）。
+hosts 中写入受管块 `127.0.0.1 github.com`，启用资产路由时还会包含 `github.githubassets.com`、`avatars.githubusercontent.com`、`camo.githubusercontent.com`；程序退出时自动恢复（可 `--keep-hosts` 保留）。
 
 ## 为什么 443 要做 TLS 终止？
 
@@ -36,9 +36,17 @@ copy .env.example .env
 GH_PROXY_MIRROR=gh.example.com
 # 可选：仅发送给默认镜像的 gh-token；留空则不注入该请求头
 GH_PROXY_TOKEN=
+
+# 可选：三个资产域名镜像；留空即关闭该路由
+GH_PROXY_ASSETS_MIRROR=gh-assets.example.com
+GH_PROXY_ASSETS_TOKEN=
+GH_PROXY_AVATARS_MIRROR=gh-avatars.example.com
+GH_PROXY_AVATARS_TOKEN=
+GH_PROXY_CAMO_MIRROR=gh-camo.example.com
+GH_PROXY_CAMO_TOKEN=
 ```
 
-同名进程环境变量优先于 `.env`。`build.bat` 会调用 `scripts/gen-build-config.ps1` 生成 `src/build_config.h`，把两个值编译进 `gh_proxy.exe`；缺少 `GH_PROXY_MIRROR` 时构建直接失败。运行时仍可用 `--mirror-host` 覆盖镜像（此时不会发送 `gh-token`）。
+同名进程环境变量优先于 `.env`。`build.bat` 会调用 `scripts/gen-build-config.ps1` 生成 `src/build_config.h`，把镜像与 token 编译进 `gh_proxy.exe`；缺少 `GH_PROXY_MIRROR` 时构建直接失败。运行时仍可用 `--mirror-host` / `--assets-mirror` / `--avatars-mirror` / `--camo-mirror` 覆盖镜像。用命令行覆盖某个镜像后，该路由不会发送 gh-token；token 只发送给编译时默认镜像。
 
 ```bat
 build.bat          :: 生成 gh_proxy.exe（静态链接，仅依赖系统 DLL），并构建可用的单元测试二进制
@@ -107,7 +115,11 @@ gh_proxy.exe uninstall         :: 两者都移除
 --bind ADDR                                      监听地址（默认 127.0.0.1）
 --mirror-host H                                  镜像主机（默认取构建时 GH_PROXY_MIRROR）
 --mirror-http-port N / --mirror-https-port N     镜像端口（默认 80/443）
---sni NAME / --host-header NAME                  上游 SNI / 改写后的 Host（默认镜像主机）
+--assets-mirror H                                github.githubassets.com 的镜像（可选）
+--avatars-mirror H                               avatars.githubusercontent.com 的镜像（可选）
+--camo-mirror H                                  camo.githubusercontent.com 的镜像（可选）
+--no-assets                                      禁用三个资产域名路由（含构建时默认值）
+--sni NAME / --host-header NAME                  上游 SNI / 改写后的 Host（默认镜像主机，仅主路由）
 --ssh-upstream H:P                               22 转发目标（默认 github.com:22）
 --ssh-ip IP                                      手动指定 github.com 真实 IP
 --transparent                                    443 只做 TCP 透传（不 MITM、不装证书）
@@ -121,12 +133,16 @@ gh_proxy.exe uninstall         :: 两者都移除
 --yes / --no-elevate / --verbose / --log-file PATH
 ```
 
+资产路由按客户端请求的 `Host` 选择：`github.com` / `www.github.com` 走主镜像；三个资产域名走各自的镜像。上游连接、TLS SNI 和改写后的 `Host` 都使用对应镜像域名。资产镜像可以共用 `--mirror-http-port` / `--mirror-https-port`。`--transparent` 模式无法按 SNI 分流，因此不会把资产域名写入 hosts，也不会在 443 上使用资产路由。
+
 ## 证书与信任
 
 安装后会在 `%ProgramData%\\gh_proxy\\` 生成：
 
 - `gh_proxy_ca.cer` / `gh_proxy_ca.pem`：本地根 CA 公钥证书（CA 私钥在签发叶证书后即被删除）。
-- `cert_state.txt`：指纹、到期时间等状态。
+- `cert_state.txt`：指纹、到期时间、叶证书 SAN 列表等状态。
+
+叶证书 Subject 为 `CN=github.com`，SAN 同时覆盖 `github.com`、`www.github.com`、`github.githubassets.com`、`avatars.githubusercontent.com`、`camo.githubusercontent.com`。旧版叶证书缺少资产域名 SAN 时，`run` / `install` 会自动重新生成。使用 `--cert-store user` 时不会隐式安装或重建证书；如使用资产路由，请重新运行 `scripts/make-certs.ps1 -Scope User -SkipTrust -Force -StateDir <目录>`。
 
 信任矩阵：
 
@@ -146,6 +162,7 @@ gh_proxy.exe uninstall         :: 两者都移除
 
 - 进程模型：每个监听器一个 accept 线程，每条连接一个会话线程（默认上限 256）。
 - HTTP 语义：每个客户端连接对应一次上游连接、一个请求；请求头改写为 `Host: <默认镜像>` 并强制 `Connection: close`（`Upgrade` 请求例外），随后字节级透传。因此支持请求体、chunked、`Expect: 100-continue`、大文件流式下载。代价是不复用上游 keep-alive：git clone/pull/push 无影响，浏览器每个请求会多一次握手（镜像网页本身可用性有限，见下）。
+- 资产路由：按请求 `Host` 选择主镜像或资产镜像；连接目标、TLS SNI、改写后的 `Host` 均使用镜像域名。每个资产镜像可配置独立 token（`gh-token`）。
 - 443 上游用 Schannel 做客户端，默认用 Windows 根存储校验证书链 + 主机名。
 - 22 端口：默认用原始 UDP DNS 查询绕过 hosts 得到 `github.com` 真实 IP；失败回退 `DnsQuery(NO_HOSTS_FILE)`；可用 `--ssh-ip` 手动指定。
 - hosts 写入：受管块标记 + 原子替换，保留原有内容与行尾风格；修改后刷新 DNS 缓存。
@@ -203,6 +220,7 @@ Chrome/Edge 不依赖 CRL，通常无需处理；Node/Python 使用各自 CA 包
 - 上游连接每个请求重建，不复用 keep-alive。
 - 监听 IPv4 回环。
 - 22 端口是原始 TCP 中继，不做协议解析。
+- `--transparent` 模式不支持资产域名路由：443 仍统一透传到主镜像，且不会把资产域名写入 hosts。
 
 ## 目录结构
 
@@ -220,8 +238,8 @@ build.bat / Makefile      构建脚本
 
 - `build.bat` 生成 `gh_proxy.exe`；
 - `build\\unit_tests.exe` 全部通过；
-- `build\\http_tests.exe` 54 项通过；
-- `tests/run_e2e.js` 14 项通过（Host 改写、20MB 校验、100-continue、SSH echo、TLS MITM）；
+- `build\\http_tests.exe` 62 项通过；
+- `tests/run_e2e.js` 20 项通过（Host/SNI 改写、资产域名路由、20MB 校验、100-continue、SSH echo、TLS MITM）；
 - `tests/run_real_e2e.js` 7 项通过（真实镜像 TLS 校验、443 MITM、80 改写、对照组 418）；
 - 透明模式 + 临时 hosts 的 Ctrl+C 恢复、强杀后残留清理、单实例限制、真实 SSH banner、`check` 命令均已手工验证；
 - `tests/e2e_admin.ps1` 管理员全链路 `RESULT=PASS`：分步 `install-cert`（确认未改 hosts）→ `install-hosts`（确认未重复装证书）→ 代理监听 22/80/443 → curl（`--ssl-no-revoke`）200、Git `ls-remote`、HTTP 301 指向镜像、SSH 认证成功 → 分步 `uninstall-hosts`（证书仍在）→ `uninstall-cert`（证书移除）后完全还原；

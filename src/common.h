@@ -33,12 +33,39 @@
 #ifndef GH_PROXY_TOKEN
 #define GH_PROXY_TOKEN ""
 #endif
+#ifndef GH_PROXY_ASSETS_MIRROR
+#define GH_PROXY_ASSETS_MIRROR ""
+#endif
+#ifndef GH_PROXY_ASSETS_TOKEN
+#define GH_PROXY_ASSETS_TOKEN ""
+#endif
+#ifndef GH_PROXY_AVATARS_MIRROR
+#define GH_PROXY_AVATARS_MIRROR ""
+#endif
+#ifndef GH_PROXY_AVATARS_TOKEN
+#define GH_PROXY_AVATARS_TOKEN ""
+#endif
+#ifndef GH_PROXY_CAMO_MIRROR
+#define GH_PROXY_CAMO_MIRROR ""
+#endif
+#ifndef GH_PROXY_CAMO_TOKEN
+#define GH_PROXY_CAMO_TOKEN ""
+#endif
 
 namespace gh {
 
-inline constexpr const char* kVersion = "1.0.0";
+inline constexpr const char* kVersion = "1.1.0";
 inline constexpr const char* kDefaultMirror = GH_PROXY_MIRROR;
 inline constexpr const char* kDefaultMirrorToken = GH_PROXY_TOKEN;
+inline constexpr const char* kGithubAssetsDomain = "github.githubassets.com";
+inline constexpr const char* kAvatarsDomain = "avatars.githubusercontent.com";
+inline constexpr const char* kCamoDomain = "camo.githubusercontent.com";
+inline constexpr const char* kDefaultAssetsMirror = GH_PROXY_ASSETS_MIRROR;
+inline constexpr const char* kDefaultAssetsToken = GH_PROXY_ASSETS_TOKEN;
+inline constexpr const char* kDefaultAvatarsMirror = GH_PROXY_AVATARS_MIRROR;
+inline constexpr const char* kDefaultAvatarsToken = GH_PROXY_AVATARS_TOKEN;
+inline constexpr const char* kDefaultCamoMirror = GH_PROXY_CAMO_MIRROR;
+inline constexpr const char* kDefaultCamoToken = GH_PROXY_CAMO_TOKEN;
 inline constexpr const wchar_t* kSingletonName = L"Local\\gh_proxy_singleton_v1";
 
 enum ExitCode : int {
@@ -61,6 +88,9 @@ struct Config {
   std::string mirrorHost = kDefaultMirror;
   uint16_t mirrorHttpPort = 80;
   uint16_t mirrorHttpsPort = 443;
+  std::string assetsMirror = kDefaultAssetsMirror;
+  std::string avatarsMirror = kDefaultAvatarsMirror;
+  std::string camoMirror = kDefaultCamoMirror;
   std::string sni;
   std::string hostHeader;
   std::string sshUpstream = "github.com:22";
@@ -90,6 +120,31 @@ inline std::string ToLower(std::string s) {
 
 inline bool IEquals(const std::string& a, const std::string& b) {
   return a.size() == b.size() && ToLower(a) == ToLower(b);
+}
+
+// An optional route for a GitHub asset hostname. The mirror host is used for
+// the upstream connection, TLS SNI and the rewritten Host header.
+struct ExtraRoute {
+  std::string domain;
+  std::string mirror;
+  std::string token;
+};
+
+inline std::vector<ExtraRoute> ExtraRoutes(const Config& cfg) {
+  std::vector<ExtraRoute> routes;
+  auto add = [&routes](const char* domain, const std::string& mirror,
+                       const char* defaultMirror, const char* defaultToken) {
+    if (mirror.empty()) return;
+    ExtraRoute route;
+    route.domain = domain;
+    route.mirror = mirror;
+    if (IEquals(mirror, defaultMirror)) route.token = defaultToken;
+    routes.push_back(route);
+  };
+  add(kGithubAssetsDomain, cfg.assetsMirror, kDefaultAssetsMirror, kDefaultAssetsToken);
+  add(kAvatarsDomain, cfg.avatarsMirror, kDefaultAvatarsMirror, kDefaultAvatarsToken);
+  add(kCamoDomain, cfg.camoMirror, kDefaultCamoMirror, kDefaultCamoToken);
+  return routes;
 }
 
 inline std::string Trim(const std::string& s) {

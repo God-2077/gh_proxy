@@ -17,6 +17,7 @@
 
 namespace proxy {
 
+using gh::ExtraRoute;
 using gh::JoinHostPort;
 using gh::SplitHostPort;
 using gh::Stream;
@@ -55,6 +56,7 @@ struct Ctx {
   std::atomic<bool> stopping{false};
   std::atomic<bool> listenersClosed{false};
   std::vector<Listener> listeners;
+  std::vector<ExtraRoute> extraRoutes;
   std::mutex slotMu;
   std::condition_variable slotCv;
   int activeConns = 0;
@@ -76,6 +78,15 @@ void CloseListeners(Ctx& ctx) {
   }
 }
 
+struct ForwardRoute {
+  std::string domain;
+  std::string mirror;
+  std::string hostHeader;
+  std::string sni;
+  std::string token;
+  bool extra = false;
+};
+
 std::string EffectiveHostHeader(const Ctx& ctx) {
   if (!ctx.cfg.hostHeader.empty()) return ctx.cfg.hostHeader;
   if (!ctx.cfg.sni.empty()) return ctx.cfg.sni;
@@ -86,20 +97,70 @@ std::string EffectiveSni(const Ctx& ctx) {
   return ctx.cfg.sni.empty() ? ctx.cfg.mirrorHost : ctx.cfg.sni;
 }
 
-std::string MirrorLabel(const Ctx& ctx, bool tlsUpstream) {
-  return JoinHostPort(ctx.cfg.mirrorHost,
-                      tlsUpstream ? ctx.cfg.mirrorHttpsPort : ctx.cfg.mirrorHttpPort);
-}
-
-// Headers injected into every request forwarded to the compiled default mirror.
-std::vector<std::string> ExtraUpstreamHeaders(const Ctx& ctx) {
-  std::vector<std::string> headers;
+std::string EffectiveMainToken(const Ctx& ctx) {
   const bool hasDefaultMirror = gh::kDefaultMirror[0] != '\0';
   const bool hasDefaultToken = gh::kDefaultMirrorToken[0] != '\0';
   if (hasDefaultMirror && hasDefaultToken &&
       gh::IEquals(ctx.cfg.mirrorHost, gh::kDefaultMirror)) {
-    headers.push_back(std::string("gh-token: ") + gh::kDefaultMirrorToken);
+    return gh::kDefaultMirrorToken;
   }
+  return std::string();
+}
+
+ForwardRoute MainRoute(const Ctx& ctx) {
+  ForwardRoute route;
+  route.domain = "github.com";
+  route.mirror = ctx.cfg.mirrorHost;
+  route.hostHeader = EffectiveHostHeader(ctx);
+  route.sni = EffectiveSni(ctx);
+  route.token = EffectiveMainToken(ctx);
+  return route;
+}
+
+bool IsExtraDomain(const std::string& host) {
+  return gh::IEquals(host, gh::kGithubAssetsDomain) ||
+         gh::IEquals(host, gh::kAvatarsDomain) || gh::IEquals(host, gh::kCamoDomain);
+}
+
+// Selects the upstream route from the client's Host header. Unknown hosts keep
+// the historical behavior of forwarding to the main mirror. A known asset host
+// without a configured mirror is an explicit error instead.
+ForwardRoute RouteForHost(const Ctx& ctx, const std::string& requestHost, bool* ok,
+                          std::string* err) {
+  if (ok != nullptr) *ok = true;
+  if (requestHost.empty() || !IsExtraDomain(requestHost)) return MainRoute(ctx);
+
+  for (const ExtraRoute& extra : ctx.extraRoutes) {
+    if (gh::IEquals(extra.domain, requestHost)) {
+      ForwardRoute route;
+      route.domain = extra.domain;
+      route.mirror = extra.mirror;
+      route.hostHeader = extra.mirror;
+      route.sni = extra.mirror;
+      route.token = extra.token;
+      route.extra = true;
+      return route;
+    }
+  }
+
+  if (ok != nullptr) *ok = false;
+  if (err != nullptr) {
+    *err = "asset route for " + requestHost +
+           " is not configured (set the matching --assets/--avatars/--camo-mirror option "
+           "or GH_PROXY_ASSETS_MIRROR / GH_PROXY_AVATARS_MIRROR / GH_PROXY_CAMO_MIRROR)";
+  }
+  return ForwardRoute();
+}
+
+std::string MirrorLabel(const ForwardRoute& route, bool tlsUpstream, const Config& cfg) {
+  return JoinHostPort(route.mirror,
+                      tlsUpstream ? cfg.mirrorHttpsPort : cfg.mirrorHttpPort);
+}
+
+// Headers injected into a request forwarded to a compiled default mirror.
+std::vector<std::string> ExtraUpstreamHeaders(const ForwardRoute& route) {
+  std::vector<std::string> headers;
+  if (!route.token.empty()) headers.push_back(std::string("gh-token: ") + route.token);
   return headers;
 }
 
@@ -112,7 +173,6 @@ void ServeForwarded(Ctx& ctx, Stream& client, bool tlsUpstream) {
   const ULONGLONG startMs = ::GetTickCount64();
   const std::string proto = tlsUpstream ? "https" : "http";
   const std::string direction = proto + "(client->mirror)";
-  const std::string mirror = MirrorLabel(ctx, tlsUpstream);
 
   http::RequestHead req;
   std::string head;
@@ -130,10 +190,21 @@ void ServeForwarded(Ctx& ctx, Stream& client, bool tlsUpstream) {
                              "CONNECT is not supported by this proxy\n", true);
     return;
   }
-  const std::string hostHeader = EffectiveHostHeader(ctx);
+
+  const std::string requestHost = http::HostFromHead(head);
+  bool routeOk = true;
+  std::string routeErr;
+  const ForwardRoute route = RouteForHost(ctx, requestHost, &routeOk, &routeErr);
+  if (!routeOk) {
+    ctx.log->Warn(direction + " " + req.method + " " + req.target + " rejected: " + routeErr);
+    SendGatewayError(client, routeErr);
+    return;
+  }
+  const std::string mirror = MirrorLabel(route, tlsUpstream, ctx.cfg);
+
   bool isUpgrade = false;
-  const std::string rewritten =
-      http::RewriteRequestHead(head, hostHeader, &isUpgrade, &err, ExtraUpstreamHeaders(ctx));
+  const std::string rewritten = http::RewriteRequestHead(
+      head, route.hostHeader, &isUpgrade, &err, ExtraUpstreamHeaders(route));
   if (rewritten.empty()) {
     ctx.log->Warn(direction + " " + req.method + " " + req.target + " rejected: " + err);
     http::SendSimpleResponse(client, 400, "Bad Request", err + "\n", true);
@@ -142,7 +213,7 @@ void ServeForwarded(Ctx& ctx, Stream& client, bool tlsUpstream) {
 
   std::string dialErr;
   const SOCKET upstreamSocket = net::Dial(
-      ctx.cfg.mirrorHost, tlsUpstream ? ctx.cfg.mirrorHttpsPort : ctx.cfg.mirrorHttpPort,
+      route.mirror, tlsUpstream ? ctx.cfg.mirrorHttpsPort : ctx.cfg.mirrorHttpPort,
       ctx.cfg.connectTimeoutSec, ctx.cfg.idleTimeoutSec, &dialErr);
   if (upstreamSocket == INVALID_SOCKET) {
     const std::string detail = "upstream " + mirror + " unreachable: " + dialErr;
@@ -167,7 +238,7 @@ void ServeForwarded(Ctx& ctx, Stream& client, bool tlsUpstream) {
     }
     upstream.Close();
   } else {
-    tls::ClientStream upstream(upstreamSocket, EffectiveSni(ctx), ctx.cfg.insecureUpstream,
+    tls::ClientStream upstream(upstreamSocket, route.sni, ctx.cfg.insecureUpstream,
                                ctx.cfg.idleTimeoutSec);
     if (!upstream.Handshake(kTlsHandshakeTimeoutSec, &writeErr)) {
       wrote = false;
@@ -184,8 +255,10 @@ void ServeForwarded(Ctx& ctx, Stream& client, bool tlsUpstream) {
     upstream.Close();
   }
 
-  std::string line = direction + " " + req.method + " " + req.target + " host=" + hostHeader +
-                     " -> " + mirror;
+  std::string line = direction + " " + req.method + " " + req.target + " host=" +
+                     (requestHost.empty() ? std::string("<none>") : requestHost) + " -> " +
+                     mirror;
+  if (route.extra) line += " [asset]";
   if (isUpgrade) line += " [upgrade]";
   if (!wrote) {
     line += " failed: " + writeErr;
@@ -416,6 +489,7 @@ struct Server::Impl {
     ctx->cfg = config;
     ctx->log = &log;
     ctx->leaf = leaf;
+    ctx->extraRoutes = gh::ExtraRoutes(ctx->cfg);
     if (ctx->cfg.maxConns <= 0) ctx->cfg.maxConns = 256;
   }
 
@@ -499,6 +573,16 @@ struct Server::Impl {
     }
     ctx->log->Info("  https  " + cfg.bindAddr + ":" + std::to_string(cfg.httpsPort) + " -> " +
                    JoinHostPort(cfg.mirrorHost, cfg.mirrorHttpsPort) + " " + httpsMode);
+    for (const ExtraRoute& route : ctx->extraRoutes) {
+      if (cfg.transparent) {
+        ctx->log->Warn("  route  " + route.domain + " -> " + route.mirror +
+                       " ignored over HTTPS in transparent mode");
+      } else {
+        ctx->log->Info("  route  " + route.domain + " -> " +
+                       JoinHostPort(route.mirror, cfg.mirrorHttpsPort) +
+                       " (Host/SNI: " + route.mirror + ")");
+      }
+    }
     ctx->log->Info("  ssh    " + cfg.bindAddr + ":" + std::to_string(cfg.sshPort) + " -> " +
                    cfg.sshUpstream + (cfg.sshIp.empty() ? "" : " (ip " + cfg.sshIp + ")"));
     return true;

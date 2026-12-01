@@ -4,7 +4,8 @@
 
 .DESCRIPTION
   Creates (or removes) the local root CA and the CN=github.com leaf
-  certificate used by gh_proxy for local TLS interception.
+  certificate used by gh_proxy for local TLS interception. The leaf SAN list
+  covers github.com plus the optional GitHub asset domains.
 
   Modes:
     Install    Create CA + leaf, export CA (cer/pem), optionally trust the CA.
@@ -52,13 +53,20 @@ $ErrorActionPreference = 'Stop'
 # --- constants -------------------------------------------------------------
 $CaSubject = 'CN=gh_proxy Local Root CA (github.com)'
 $LeafSubject = 'CN=github.com'
-$LeafDnsNames = @('github.com', 'www.github.com')
+$LeafDnsNames = @(
+    'github.com',
+    'www.github.com',
+    'github.githubassets.com',
+    'avatars.githubusercontent.com',
+    'camo.githubusercontent.com'
+)
+$LeafDnsNamesText = $LeafDnsNames -join ','
 $StateFileName = 'cert_state.txt'
 $CaCerName = 'gh_proxy_ca.cer'
 $CaPemName = 'gh_proxy_ca.pem'
 $StateKeys = @(
     'SCOPE', 'CA_SUBJECT', 'CA_THUMBPRINT', 'LEAF_SUBJECT', 'LEAF_THUMBPRINT',
-    'LEAF_NOT_AFTER', 'CA_PEM', 'CA_CER', 'CA_CREATED', 'TRUSTED'
+    'LEAF_NOT_AFTER', 'LEAF_DNS_NAMES', 'CA_PEM', 'CA_CER', 'CA_CREATED', 'TRUSTED'
 )
 
 # --- small helpers ---------------------------------------------------------
@@ -248,6 +256,7 @@ function Write-RefreshedState {
     $values['LEAF_SUBJECT'] = $LeafSubject
     $values['LEAF_THUMBPRINT'] = $Leaf.Thumbprint
     $values['LEAF_NOT_AFTER'] = $Leaf.NotAfter.ToUniversalTime().ToString('o')
+    $values['LEAF_DNS_NAMES'] = $LeafDnsNamesText
     $values['CA_PEM'] = $CaPemPath
     $values['CA_CER'] = $CaCerPath
     $created = Get-Value -Values $State -Key 'CA_CREATED'
@@ -266,8 +275,9 @@ function Invoke-Install {
     $state = Read-StateFile
     $existingLeaf = Get-ExistingLeaf -State $state
     $stateExists = Test-Path -LiteralPath $StateFile
+    $dnsNamesOk = ((Get-Value -Values $state -Key 'LEAF_DNS_NAMES') -eq $LeafDnsNamesText)
 
-    if (($null -ne $existingLeaf) -and $stateExists -and (-not $Force)) {
+    if (($null -ne $existingLeaf) -and $stateExists -and $dnsNamesOk -and (-not $Force)) {
         $trusted = Test-CaInRoot -State $state
         $caCert = Find-CaCert -State $state
         if (-not $trusted -and -not $SkipTrust) {
@@ -352,6 +362,7 @@ function Invoke-Install {
     $values['LEAF_SUBJECT'] = $LeafSubject
     $values['LEAF_THUMBPRINT'] = $leaf.Thumbprint
     $values['LEAF_NOT_AFTER'] = $leaf.NotAfter.ToUniversalTime().ToString('o')
+    $values['LEAF_DNS_NAMES'] = $LeafDnsNamesText
     $values['CA_PEM'] = $CaPemPath
     $values['CA_CER'] = $CaCerPath
     $values['CA_CREATED'] = $now.ToString('o')
@@ -384,6 +395,7 @@ function Invoke-Status {
     } else {
         Write-Output ('LEAF_NOT_AFTER=' + (Get-Value -Values $state -Key 'LEAF_NOT_AFTER'))
     }
+    Write-Output ('LEAF_DNS_NAMES=' + (Get-Value -Values $state -Key 'LEAF_DNS_NAMES'))
     if ($trusted) { Write-Output 'CA_IN_ROOT=1' } else { Write-Output 'CA_IN_ROOT=0' }
     if ($trusted) { Write-Output 'TRUSTED=1' } else { Write-Output 'TRUSTED=0' }
 }

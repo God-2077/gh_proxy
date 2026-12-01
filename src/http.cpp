@@ -234,6 +234,24 @@ bool ReadRequestHead(Stream& client, std::string* head, std::string* extra,
   }
 }
 
+std::string HostFromHead(const std::string& head) {
+  std::vector<std::string> lines;
+  std::string eol;
+  std::string splitErr;
+  if (!SplitHeadLines(head, &lines, &eol, &splitErr)) return std::string();
+  for (size_t i = 1; i + 1 < lines.size(); ++i) {
+    std::string name;
+    std::string value;
+    if (!SplitHeaderLine(lines[i], &name, &value)) continue;
+    if (!IEquals(name, "Host")) continue;
+    std::string host;
+    uint16_t port = 0;
+    if (!SplitHostPort(value, &host, &port)) return std::string();
+    return ToLower(host);
+  }
+  return std::string();
+}
+
 std::string RewriteRequestHead(const std::string& head, const std::string& hostHeader,
                                bool* is_upgrade, std::string* err,
                                const std::vector<std::string>& extraHeaders) {

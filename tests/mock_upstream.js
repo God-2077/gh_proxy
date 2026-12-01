@@ -15,6 +15,7 @@
 const http = require('http');
 const https = require('https');
 const net = require('net');
+const tls = require('tls');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -26,6 +27,7 @@ const CERT_DIR = process.env.MOCK_CERT_DIR || path.join(__dirname, 'tmp');
 const BIG_SIZE = 20 * 1024 * 1024;
 
 const requests = [];
+let lastSni = '';
 
 function sha256(buffer) {
   return crypto.createHash('sha256').update(buffer).digest('hex');
@@ -80,6 +82,7 @@ async function handle(request, response, isTls) {
       host: host,
       method: request.method,
       tls: isTls,
+      sni: lastSni,
       count: requests.length,
       requests: requests.slice(-20),
     });
@@ -123,10 +126,17 @@ const httpServer = http.createServer((request, response) => {
 
 let httpsServer = null;
 try {
+  const key = fs.readFileSync(path.join(CERT_DIR, 'mock-leaf.key'));
+  const cert = fs.readFileSync(path.join(CERT_DIR, 'mock-leaf.pem'));
+  const secureContext = tls.createSecureContext({ key: key, cert: cert });
   httpsServer = https.createServer(
     {
-      key: fs.readFileSync(path.join(CERT_DIR, 'mock-leaf.key')),
-      cert: fs.readFileSync(path.join(CERT_DIR, 'mock-leaf.pem')),
+      key: key,
+      cert: cert,
+      SNICallback: (servername, callback) => {
+        lastSni = servername;
+        callback(null, secureContext);
+      },
     },
     (request, response) => {
       handle(request, response, true).catch((error) => fail500(response, error));

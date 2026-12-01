@@ -9,6 +9,9 @@ namespace {
 
 const wchar_t* kLeafSubjectW = L"github.com";
 const char* kStateFileName = "cert_state.txt";
+const char* kExpectedLeafDnsNames =
+    "github.com,www.github.com,github.githubassets.com,avatars.githubusercontent.com,"
+    "camo.githubusercontent.com";
 
 DWORD StoreLocationFlag(const Config& cfg) {
   return gh::IEquals(cfg.certStore, "user") ? CERT_SYSTEM_STORE_CURRENT_USER
@@ -245,12 +248,13 @@ void FreeLeaf(LeafCert* leaf) {
 
 bool ReadState(const Config& cfg, std::string* caThumbprint, std::string* leafThumbprint,
                std::string* leafNotAfter, std::string* caPemPath, std::string* caCerPath,
-               std::string* err) {
+               std::string* err, std::string* leafDnsNames) {
   if (caThumbprint != nullptr) caThumbprint->clear();
   if (leafThumbprint != nullptr) leafThumbprint->clear();
   if (leafNotAfter != nullptr) leafNotAfter->clear();
   if (caPemPath != nullptr) caPemPath->clear();
   if (caCerPath != nullptr) caCerPath->clear();
+  if (leafDnsNames != nullptr) leafDnsNames->clear();
 
   const std::string path = StateFilePath(cfg);
   if (!win::FileExists(path)) {
@@ -287,6 +291,7 @@ bool ReadState(const Config& cfg, std::string* caThumbprint, std::string* leafTh
   assign("CA_THUMBPRINT", caThumbprint);
   assign("LEAF_THUMBPRINT", leafThumbprint);
   assign("LEAF_NOT_AFTER", leafNotAfter);
+  assign("LEAF_DNS_NAMES", leafDnsNames);
   assign("CA_PEM", caPemPath);
   assign("CA_CER", caCerPath);
   return true;
@@ -343,13 +348,21 @@ bool EnsureInstalled(Config& cfg, const std::string& exeDir, Log& log, std::stri
   }
   bool trusted = false;
   const bool trustKnown = CaTrusted(cfg, &trusted, nullptr);
+  std::string leafDnsNames;
+  const bool stateKnown =
+      ReadState(cfg, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &leafDnsNames);
+  const bool namesMatch = stateKnown && leafDnsNames == kExpectedLeafDnsNames;
 
   if (haveLeaf && leafFresh) {
     if (userScope) {
+      if (stateKnown && !namesMatch) {
+        log.Warn("用户存储叶证书缺少资产域名 SAN；资产 HTTPS 可能失败。请重新运行 "
+                 "scripts/make-certs.ps1 -Scope User -SkipTrust -Force -StateDir <目录>");
+      }
       log.Info("已找到用户存储中的 CN=github.com 叶证书，跳过证书安装（不要求本地 CA 受信任）");
       return true;
     }
-    if (trustKnown && trusted) {
+    if (namesMatch && trustKnown && trusted) {
       log.Info("本地根 CA 与 CN=github.com 叶证书已就绪");
       return true;
     }
@@ -370,6 +383,8 @@ bool EnsureInstalled(Config& cfg, const std::string& exeDir, Log& log, std::stri
   const bool needForce = haveLeaf;
   if (haveLeaf && !leafFresh) {
     log.Warn("现有叶证书将在 7 天内过期，将重新生成证书");
+  } else if (haveLeaf && !namesMatch) {
+    log.Warn("现有叶证书未包含 GitHub 资产域名 SAN，将重新生成证书");
   } else if (haveLeaf) {
     log.Warn("本地根 CA 未受信任，将重新安装证书");
   } else if (!leafErr.empty()) {

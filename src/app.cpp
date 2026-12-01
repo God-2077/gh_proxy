@@ -32,6 +32,25 @@ std::string HostsPath(const Config& cfg) {
   return cfg.hostsFile.empty() ? hosts::SystemHostsPath() : cfg.hostsFile;
 }
 
+// In transparent mode the 443 listener has no per-SNI routing, so mapping the
+// optional asset domains would only break HTTPS. Keep them out of hosts.
+std::vector<std::string> EnabledExtraHosts(const Config& cfg) {
+  std::vector<std::string> hostnames;
+  if (cfg.transparent) return hostnames;
+  for (const gh::ExtraRoute& route : gh::ExtraRoutes(cfg)) {
+    hostnames.push_back(route.domain);
+  }
+  return hostnames;
+}
+
+std::string HostsSummary(const Config& cfg) {
+  std::string summary = "127.0.0.1 github.com";
+  for (const std::string& host : EnabledExtraHosts(cfg)) {
+    summary += ", " + host;
+  }
+  return summary;
+}
+
 std::string StateDir(const Config& cfg) {
   return cfg.stateDir.empty() ? win::DefaultStateDir() : cfg.stateDir;
 }
@@ -175,8 +194,9 @@ void PrintCertStatus(const Config& cfg) {
   } else {
     std::printf("根 CA:  [--] 无法查询 (%s)\n", trustErr.c_str());
   }
-  std::string caThumb, leafThumb, notAfter, pem, cer, stateErr;
-  if (cert::ReadState(cfg, &caThumb, &leafThumb, &notAfter, &pem, &cer, &stateErr)) {
+  std::string caThumb, leafThumb, notAfter, pem, cer, stateErr, dnsNames;
+  if (cert::ReadState(cfg, &caThumb, &leafThumb, &notAfter, &pem, &cer, &stateErr, &dnsNames)) {
+    if (!dnsNames.empty()) std::printf("叶证书 SAN: %s\n", dnsNames.c_str());
     std::printf("CA 文件: %s\n", cer.c_str());
     std::printf("CA PEM:  %s\n", pem.c_str());
   }
@@ -199,7 +219,8 @@ void PrintTrustHints(const Config& cfg) {
 void PrintCaPlan(const Config& cfg) {
   const std::string scope = cfg.certStore == "user" ? "CurrentUser" : "LocalMachine";
   std::printf("准备安装本地证书（用于 443 端口的 TLS 解密）:\n");
-  std::printf("  * 在 %s 存储中创建 CN=github.com 叶证书\n", scope.c_str());
+  std::printf("  * 在 %s 存储中创建 CN=github.com 叶证书（含 GitHub 资产域名 SAN）\n",
+              scope.c_str());
   std::printf("  * 在 %s 的 Root 存储中安装本地根 CA\n", scope.c_str());
   std::printf("  * 可用 gh_proxy.exe uninstall 完整移除\n");
   std::printf("注意: 本地 CA 可解密本机 github.com 的 HTTPS 流量，请勿在共享机器使用。\n\n");
@@ -215,6 +236,15 @@ void PrintBanner(const Config& cfg, bool mitm) {
   } else {
     std::printf("监听  %s:%u -> %s:%u (TCP 透传)\n", cfg.bindAddr.c_str(), cfg.httpsPort,
                 cfg.mirrorHost.c_str(), cfg.mirrorHttpsPort);
+  }
+  for (const gh::ExtraRoute& route : gh::ExtraRoutes(cfg)) {
+    if (cfg.transparent) {
+      std::printf("路由  %s -> %s (transparent 模式不支持，仅显示配置)\n",
+                  route.domain.c_str(), route.mirror.c_str());
+    } else {
+      std::printf("路由  %s -> %s (Host/SNI: %s)\n", route.domain.c_str(),
+                  route.mirror.c_str(), route.mirror.c_str());
+    }
   }
   std::printf("监听  %s:%u -> %s (TCP 中继)\n", cfg.bindAddr.c_str(), cfg.sshPort, cfg.sshUpstream.c_str());
   std::printf("按 Ctrl+C 停止%s\n\n", (!cfg.noHosts && !cfg.keepHosts) ? "并恢复 hosts" : "");
@@ -295,12 +325,12 @@ int CmdInstall(const Config& cfgIn) {
     }
   }
   const std::string hostsPath = HostsPath(cfg);
-  if (!hosts::AddBlock(hostsPath, &err)) {
+  if (!hosts::AddBlock(hostsPath, &err, EnabledExtraHosts(cfg))) {
     log.Error("hosts 写入失败: " + err);
     return gh::kExitHosts;
   }
   win::FlushDnsCache();
-  std::printf("hosts: [OK] 127.0.0.1 github.com (%s)\n", hostsPath.c_str());
+  std::printf("hosts: [OK] %s (%s)\n", HostsSummary(cfg).c_str(), hostsPath.c_str());
   PrintCertStatus(cfg);
   PrintTrustHints(cfg);
   std::printf("\n安装完成。运行 gh_proxy.exe run 启动代理（需要管理员权限）。\n");
@@ -345,10 +375,17 @@ int CmdInstallHosts(const Config& cfgIn) {
     return gh::kExitHosts;
   }
   if (present) {
-    log.Info("hosts 受管块已存在，无需重复写入 (" + hostsPath + ")");
+    if (!hosts::AddBlock(hostsPath, &err, EnabledExtraHosts(cfg))) {
+      log.Error("更新 hosts 受管块失败: " + err);
+      return gh::kExitHosts;
+    }
+    win::FlushDnsCache();
+    log.Info("hosts 受管块已存在并已更新为最新配置 (" + hostsPath + ")");
     return gh::kExitOk;
   }
-  if (!cfg.yes && !Confirm(cfg, "将向 hosts 写入 \"127.0.0.1 github.com\"（只改 hosts，不安装证书）。继续? [y/N] ")) {
+  if (!cfg.yes &&
+      !Confirm(cfg, "将向 hosts 写入 \"" + HostsSummary(cfg) +
+                        "\"（只改 hosts，不安装证书）。继续? [y/N] ")) {
     log.Error("用户取消");
     return gh::kExitPermission;
   }
@@ -357,12 +394,12 @@ int CmdInstallHosts(const Config& cfgIn) {
   if (hosts::FindOtherGithubMapping(hostsPath, &other, &detail, &err) && other) {
     log.Warn("hosts 中另有 github.com 映射（可能优先生效）: " + detail);
   }
-  if (!hosts::AddBlock(hostsPath, &err)) {
+  if (!hosts::AddBlock(hostsPath, &err, EnabledExtraHosts(cfg))) {
     log.Error("写入 hosts 失败: " + err);
     return gh::kExitHosts;
   }
   win::FlushDnsCache();
-  log.Info("hosts 已写入: 127.0.0.1 github.com (" + hostsPath + ")");
+  log.Info("hosts 已写入: " + HostsSummary(cfg) + " (" + hostsPath + ")");
   log.Info("注意：本次未安装本地证书；443 的 MITM 需要再运行 install-cert");
   return gh::kExitOk;
 }
@@ -462,6 +499,10 @@ int CmdStatus(const Config& cfg) {
   }
   std::printf("上游: %s (HTTP %u / HTTPS %u), SSH -> %s\n", cfg.mirrorHost.c_str(), cfg.mirrorHttpPort,
               cfg.mirrorHttpsPort, cfg.sshUpstream.c_str());
+  for (const gh::ExtraRoute& route : gh::ExtraRoutes(cfg)) {
+    std::printf("资产路由: %s -> %s%s\n", route.domain.c_str(), route.mirror.c_str(),
+                cfg.transparent ? " (transparent 模式不支持)" : "");
+  }
   return gh::kExitOk;
 }
 
@@ -642,7 +683,7 @@ int CmdRun(const Config& cfgIn) {
       log.Warn("hosts 中另有 github.com 映射（可能优先生效）: " + detail);
     }
     if (!present) {
-      if (!hosts::AddBlock(hostsPath, &err)) {
+      if (!hosts::AddBlock(hostsPath, &err, EnabledExtraHosts(cfg))) {
         log.Error("写入 hosts 失败: " + err);
         if (needMitm) cert::FreeLeaf(&leaf);
         win::ReleaseSingleton();
@@ -650,8 +691,14 @@ int CmdRun(const Config& cfgIn) {
       }
       addedByUs = true;
       win::FlushDnsCache();
-      log.Info("hosts 已添加: 127.0.0.1 github.com");
+      log.Info("hosts 已添加: " + HostsSummary(cfg));
     } else {
+      if (!hosts::AddBlock(hostsPath, &err, EnabledExtraHosts(cfg))) {
+        log.Error("更新 hosts 失败: " + err);
+        if (needMitm) cert::FreeLeaf(&leaf);
+        win::ReleaseSingleton();
+        return gh::kExitHosts;
+      }
       log.Info("hosts 受管块已存在，退出时保留");
     }
   }

@@ -8,8 +8,9 @@
 //   2. creates a test-only CN=github.com certificate in Cert:\CurrentUser\My
 //   3. starts tests/mock_upstream.js (HTTP 28080, HTTPS 28443, TCP echo 28022)
 //   4. starts gh_proxy.exe on HTTP 18080 / HTTPS 18443 / SSH 18022
-//   5. asserts Host rewriting, a 20 MiB download sha256, HTTPS MITM Host
-//      rewriting, an Expect: 100-continue POST and the SSH echo relay
+//   5. asserts Host/SNI rewriting for the main and asset routes, a 20 MiB
+//      download sha256, HTTPS MITM, an Expect: 100-continue POST and the SSH
+//      echo relay
 //   6. kills both processes and removes the test certificate
 //
 // Exit code 0 when every assertion passed, 1 otherwise.
@@ -36,6 +37,12 @@ const PROXY_SSH_PORT = 18022;
 
 const MIRROR_HOST_HEADER = 'gh.example.com';
 const SNI_HOST = 'gh.example.com';
+const ASSET_MIRROR = 'localhost';
+const ASSET_HOSTS = [
+  'github.githubassets.com',
+  'avatars.githubusercontent.com',
+  'camo.githubusercontent.com',
+];
 const BIG_SIZE = 20 * 1024 * 1024;
 
 let checks = 0;
@@ -227,6 +234,9 @@ function startProxy() {
     '--mirror-https-port', String(MOCK_HTTPS_PORT),
     '--sni', SNI_HOST,
     '--host-header', MIRROR_HOST_HEADER,
+    '--assets-mirror', ASSET_MIRROR,
+    '--avatars-mirror', ASSET_MIRROR,
+    '--camo-mirror', ASSET_MIRROR,
     '--ssh-upstream', '127.0.0.1:' + MOCK_SSH_PORT,
     '--insecure-upstream',
     '--verbose',
@@ -307,12 +317,12 @@ function httpGet(options, timeoutMs) {
   });
 }
 
-function tlsRawRequest(requestText) {
+function tlsRawRequest(requestText, servername) {
   return new Promise((resolve, reject) => {
     const socket = tls.connect({
       host: '127.0.0.1',
       port: PROXY_HTTPS_PORT,
-      servername: 'github.com',
+      servername: servername || 'github.com',
       rejectUnauthorized: false,
     }, () => {
       socket.write(requestText);
@@ -402,6 +412,36 @@ async function testHttpsHostRewrite() {
   check('HTTPS: mock received Host=' + MIRROR_HOST_HEADER + ' (TLS upstream)',
     data !== null && data.host === MIRROR_HOST_HEADER && data.tls === true,
     data ? 'host=' + data.host + ' tls=' + data.tls : 'no json');
+  check('HTTPS: mock received SNI=' + SNI_HOST,
+    data !== null && data.sni === SNI_HOST, data ? 'sni=' + data.sni : 'no json');
+}
+
+async function testAssetRoutes() {
+  for (const assetHost of ASSET_HOSTS) {
+    const result = await httpGet({
+      host: '127.0.0.1',
+      port: PROXY_HTTP_PORT,
+      method: 'GET',
+      path: '/__stats',
+      headers: { Host: assetHost, 'User-Agent': 'gh_proxy-e2e' },
+    });
+    const data = parseJsonBody(result.body);
+    check('HTTP asset: ' + assetHost + ' routed to ' + ASSET_MIRROR,
+      result.status === 200 && data !== null && data.host === ASSET_MIRROR,
+      data ? 'host=' + data.host : 'status=' + result.status);
+  }
+
+  const raw = await tlsRawRequest(
+    'GET /__stats HTTP/1.1\r\nHost: ' + ASSET_HOSTS[0] +
+      '\r\nUser-Agent: gh_proxy-e2e\r\nConnection: close\r\n\r\n',
+    ASSET_HOSTS[0]);
+  const response = parseHttpResponse(raw);
+  const data = parseJsonBody(response.body);
+  check('HTTPS asset: MITM answered for ' + ASSET_HOSTS[0],
+    response.status === 200 && data !== null, response.statusLine);
+  check('HTTPS asset: mock received Host/SNI=' + ASSET_MIRROR,
+    data !== null && data.host === ASSET_MIRROR && data.sni === ASSET_MIRROR,
+    data ? 'host=' + data.host + ' sni=' + data.sni : 'no json');
 }
 
 function expectContinuePost(body) {
@@ -581,6 +621,7 @@ async function main() {
     await testHttpHostRewrite();
     await testBigDownload();
     await testHttpsHostRewrite();
+    await testAssetRoutes();
     await testExpectContinue();
     await testSshEcho();
   } catch (error) {

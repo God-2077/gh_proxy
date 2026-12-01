@@ -231,6 +231,29 @@ void TestReadRequestHead() {
 }
 
 // ---------------------------------------------------------------------------
+// HostFromHead
+// ---------------------------------------------------------------------------
+
+void TestHostFromHead() {
+  CheckEq(gh::http::HostFromHead(
+              "GET / HTTP/1.1\r\nHost: github.githubassets.com\r\n\r\n"),
+          "github.githubassets.com", "host: plain host extracted");
+  CheckEq(gh::http::HostFromHead(
+              "GET / HTTP/1.1\r\nUser-Agent: ua\r\nhOsT:  Avatars.GitHubUserContent.COM:443 \r\n\r\n"),
+          "avatars.githubusercontent.com", "host: case/port/whitespace normalized");
+  CheckEq(gh::http::HostFromHead(
+              "GET / HTTP/1.1\r\nHost: [::1]:8080\r\n\r\n"),
+          "::1", "host: IPv6 literal accepted");
+  CheckEq(gh::http::HostFromHead("GET / HTTP/1.1\r\nUser-Agent: ua\r\n\r\n"), "",
+          "host: missing Host is empty");
+  CheckEq(gh::http::HostFromHead(
+              "GET / HTTP/1.1\r\nHost: github.com\r\nHost: example.com\r\n\r\n"),
+          "github.com", "host: first Host wins");
+  CheckEq(gh::http::HostFromHead("GET / HTTP/1.1\r\nHost: bad:port\r\n\r\n"), "",
+          "host: malformed port is empty");
+}
+
+// ---------------------------------------------------------------------------
 // RewriteRequestHead
 // ---------------------------------------------------------------------------
 
@@ -628,6 +651,7 @@ int main() {
   }
 
   TestReadRequestHead();
+  TestHostFromHead();
   TestRewriteRequestHead();
   TestSendSimpleResponse();
   TestRelayStreams();

@@ -43,6 +43,13 @@ if ($existing.Count -gt 0) {
   exit 0
 }
 
-$certificate = New-SelfSignedCertificate -DnsName github.com,www.github.com -Subject 'CN=github.com' -CertStoreLocation 'Cert:\CurrentUser\My' -KeyAlgorithm RSA -KeyLength 2048 -KeyExportPolicy Exportable -KeyUsage DigitalSignature,KeyEncipherment -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.1') -NotAfter (Get-Date).AddYears(1)
+$dnsNames = @(
+  'github.com',
+  'www.github.com',
+  'github.githubassets.com',
+  'avatars.githubusercontent.com',
+  'camo.githubusercontent.com'
+)
+$certificate = New-SelfSignedCertificate -DnsName $dnsNames -Subject 'CN=github.com' -CertStoreLocation 'Cert:\CurrentUser\My' -KeyAlgorithm RSA -KeyLength 2048 -KeyExportPolicy Exportable -KeyUsage DigitalSignature,KeyEncipherment -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.1') -NotAfter (Get-Date).AddYears(1)
 Write-Output 'created CN=github.com test certificate (CurrentUser\My, not trusted as a root)'
 Write-Output ('thumbprint: ' + $certificate.Thumbprint)

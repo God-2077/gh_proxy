@@ -6,7 +6,10 @@ namespace hosts {
 std::string SystemHostsPath();
 
 bool ContainsBlock(const std::string& path, bool* present, std::string* err);
-bool AddBlock(const std::string& path, std::string* err);
+// Adds or updates the managed block. |extraHosts| are mapped to 127.0.0.1 in
+// addition to github.com.
+bool AddBlock(const std::string& path, std::string* err,
+              const std::vector<std::string>& extraHosts = {});
 bool RemoveBlock(const std::string& path, std::string* err);
 
 // True if the hosts file maps github.com to something outside our managed

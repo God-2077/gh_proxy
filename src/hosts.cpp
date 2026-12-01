@@ -11,7 +11,7 @@ namespace {
 constexpr const char* kBeginMarker =
     "# >>> gh_proxy managed block BEGIN (github.com -> 127.0.0.1) >>>";
 constexpr const char* kEndMarker = "# <<< gh_proxy managed block END <<<";
-constexpr const char* kMappingLine = "127.0.0.1 github.com";
+constexpr const char* kPrimaryMappingLine = "127.0.0.1 github.com";
 
 struct Line {
   size_t begin = 0;       // First byte of the line.
@@ -69,16 +69,67 @@ std::string DetectEol(const std::string& data) {
   return "\n";
 }
 
-std::string BuildBlock(const std::string& eol) {
+std::vector<std::string> NormalizeExtraHosts(const std::vector<std::string>& extraHosts) {
+  std::vector<std::string> hosts;
+  for (const std::string& raw : extraHosts) {
+    const std::string host = gh::Trim(raw);
+    if (host.empty() || gh::IEquals(host, "github.com")) continue;
+    bool duplicate = false;
+    for (const std::string& existing : hosts) {
+      if (gh::IEquals(existing, host)) {
+        duplicate = true;
+        break;
+      }
+    }
+    if (!duplicate) hosts.push_back(host);
+  }
+  return hosts;
+}
+
+std::string BuildBlock(const std::string& eol, const std::vector<std::string>& extraHosts) {
   std::string block;
-  block.reserve(160);
+  block.reserve(160 + extraHosts.size() * 48);
   block += kBeginMarker;
   block += eol;
-  block += kMappingLine;
+  block += kPrimaryMappingLine;
   block += eol;
+  for (const std::string& host : extraHosts) {
+    block += "127.0.0.1 ";
+    block += host;
+    block += eol;
+  }
   block += kEndMarker;
   block += eol;
   return block;
+}
+
+// Removes every managed block from |data| in place. Returns true when at least
+// one block was removed.
+bool EraseManagedBlocks(std::string* data) {
+  bool removed = false;
+  for (;;) {
+    std::vector<Line> lines = SplitLines(*data);
+    size_t beginIndex = lines.size();
+    for (size_t i = 0; i < lines.size(); ++i) {
+      if (LineEquals(*data, lines[i], kBeginMarker)) {
+        beginIndex = i;
+        break;
+      }
+    }
+    if (beginIndex == lines.size()) break;
+    size_t endIndex = lines.size();
+    for (size_t j = beginIndex + 1; j < lines.size(); ++j) {
+      if (LineEquals(*data, lines[j], kEndMarker)) {
+        endIndex = j;
+        break;
+      }
+    }
+    const size_t eraseBegin = lines[beginIndex].begin;
+    const size_t eraseEnd = (endIndex == lines.size()) ? data->size() : lines[endIndex].end;
+    data->erase(eraseBegin, eraseEnd - eraseBegin);
+    removed = true;
+  }
+  return removed;
 }
 
 }  // namespace
@@ -110,21 +161,24 @@ bool ContainsBlock(const std::string& path, bool* present, std::string* err) {
   return true;
 }
 
-bool AddBlock(const std::string& path, std::string* err) {
+bool AddBlock(const std::string& path, std::string* err,
+              const std::vector<std::string>& extraHosts) {
   std::string data;
   if (win::FileExists(path)) {
     if (!win::ReadFileBytes(path, &data, err)) return false;
   }
-  if (ContainsBlockInData(data)) return true;  // Already present.
 
-  std::string eol = DetectEol(data);
-  std::string updated;
-  updated.reserve(data.size() + 192);
-  updated = data;
+  const std::string eol = DetectEol(data);
+  const std::string desired = BuildBlock(eol, NormalizeExtraHosts(extraHosts));
+  std::string base = data;
+  const bool hadBlock = EraseManagedBlocks(&base);
+  if (hadBlock && base + desired == data) return true;  // Already up to date.
+
+  std::string updated = hadBlock ? base : data;
   if (!updated.empty() && updated.back() != '\n') {
     updated += eol;  // Terminate the previous last line before appending.
   }
-  updated += BuildBlock(eol);
+  updated += desired;
   return win::WriteFileAtomic(path, updated, err);
 }
 
@@ -132,31 +186,7 @@ bool RemoveBlock(const std::string& path, std::string* err) {
   if (!win::FileExists(path)) return true;  // Nothing to remove.
   std::string data;
   if (!win::ReadFileBytes(path, &data, err)) return false;
-
-  bool removed = false;
-  for (;;) {
-    std::vector<Line> lines = SplitLines(data);
-    size_t beginIndex = lines.size();
-    for (size_t i = 0; i < lines.size(); ++i) {
-      if (LineEquals(data, lines[i], kBeginMarker)) {
-        beginIndex = i;
-        break;
-      }
-    }
-    if (beginIndex == lines.size()) break;
-    size_t endIndex = lines.size();
-    for (size_t j = beginIndex + 1; j < lines.size(); ++j) {
-      if (LineEquals(data, lines[j], kEndMarker)) {
-        endIndex = j;
-        break;
-      }
-    }
-    size_t eraseBegin = lines[beginIndex].begin;
-    size_t eraseEnd = (endIndex == lines.size()) ? data.size() : lines[endIndex].end;
-    data.erase(eraseBegin, eraseEnd - eraseBegin);
-    removed = true;
-  }
-  if (!removed) return true;
+  if (!EraseManagedBlocks(&data)) return true;
   return win::WriteFileAtomic(path, data, err);
 }
 

@@ -28,6 +28,11 @@ struct RequestHead {
 bool ReadRequestHead(Stream& client, std::string* head, std::string* extra,
                      RequestHead* req, int timeoutSec, std::string* err);
 
+// Extracts the first Host header from a complete request head. Returns a
+// lower-cased hostname without any port, or an empty string when the header is
+// missing or malformed.
+std::string HostFromHead(const std::string& head);
+
 // Produces the request head that is forwarded to the mirror:
 //  * every header line is preserved verbatim (order, case, value);
 //  * the Host value is replaced by |hostHeader| (exactly one Host is emitted;

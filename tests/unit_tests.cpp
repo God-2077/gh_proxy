@@ -319,6 +319,58 @@ void TestHostsFileMaintenance() {
   CHECK_TRUE(hosts::RemoveBlock(missingPath, &err));
 }
 
+void TestHostsExtraDomains() {
+  std::string err;
+  const std::string path = "build/tmp/hosts_extra.txt";
+  win::DeleteFileIfExists(path);
+
+  const std::string original = "# header\r\n127.0.0.1 localhost\r\n";
+  CHECK_TRUE(win::WriteFileAtomic(path, original, &err));
+
+  const std::vector<std::string> extras = {
+      "github.githubassets.com", "avatars.githubusercontent.com",
+      "camo.githubusercontent.com"};
+  CHECK_TRUE(hosts::AddBlock(path, &err, extras));
+  std::string content;
+  CHECK_TRUE(win::ReadFileBytes(path, &content, &err));
+  CHECK_TRUE(content.find("127.0.0.1 github.githubassets.com\r\n") != std::string::npos);
+  CHECK_TRUE(content.find("127.0.0.1 avatars.githubusercontent.com\r\n") != std::string::npos);
+  CHECK_TRUE(content.find("127.0.0.1 camo.githubusercontent.com\r\n") != std::string::npos);
+
+  // Re-adding the same list must not change the file.
+  const std::string firstAdd = content;
+  CHECK_TRUE(hosts::AddBlock(path, &err, extras));
+  content.clear();
+  CHECK_TRUE(win::ReadFileBytes(path, &content, &err));
+  CHECK_EQ(firstAdd, content);
+
+  // Shrinking the list rewrites the managed block.
+  CHECK_TRUE(hosts::AddBlock(path, &err, {"github.githubassets.com"}));
+  content.clear();
+  CHECK_TRUE(win::ReadFileBytes(path, &content, &err));
+  CHECK_TRUE(content.find("127.0.0.1 github.githubassets.com\r\n") != std::string::npos);
+  CHECK_TRUE(content.find("avatars.githubusercontent.com") == std::string::npos);
+  CHECK_TRUE(content.find("camo.githubusercontent.com") == std::string::npos);
+
+  // Duplicate and primary entries are normalized away.
+  CHECK_TRUE(hosts::AddBlock(path, &err,
+                             {"github.com", "github.githubassets.com",
+                              "GitHub.GitHubAssets.com", "github.githubassets.com"}));
+  content.clear();
+  CHECK_TRUE(win::ReadFileBytes(path, &content, &err));
+  const size_t mapping = content.find("127.0.0.1 github.githubassets.com");
+  CHECK_TRUE(mapping != std::string::npos);
+  CHECK_TRUE(content.find("127.0.0.1 github.githubassets.com", mapping + 1) ==
+             std::string::npos);
+  CHECK_TRUE(content.find("GitHub.GitHubAssets.com") == std::string::npos);
+
+  CHECK_TRUE(hosts::RemoveBlock(path, &err));
+  content.clear();
+  CHECK_TRUE(win::ReadFileBytes(path, &content, &err));
+  CHECK_EQ(original, content);
+  win::DeleteFileIfExists(path);
+}
+
 void TestFindOtherGithubMapping() {
   std::string err;
   const std::string path = "build/tmp/hosts_other.txt";
@@ -446,6 +498,7 @@ void CleanupTempFiles() {
   win::DeleteFileIfExists("build/tmp/hosts_lf.txt");
   win::DeleteFileIfExists("build/tmp/hosts_noeol.txt");
   win::DeleteFileIfExists("build/tmp/hosts_empty.txt");
+  win::DeleteFileIfExists("build/tmp/hosts_extra.txt");
   win::DeleteFileIfExists("build/tmp/hosts_other.txt");
   win::DeleteFileIfExists("build/tmp/hosts_missing.txt");
   win::DeleteFileIfExists("build/tmp/unit_tests_verbose.log");
@@ -468,6 +521,7 @@ int main() {
   TestJoinPath();
   TestLog();
   TestHostsFileMaintenance();
+  TestHostsExtraDomains();
   TestFindOtherGithubMapping();
   TestFileHelpers();
   TestDnsInvalidInput();

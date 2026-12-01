@@ -5,7 +5,9 @@
 Windows-only C++17 CLI (`gh_proxy.exe`) that maps `github.com` to the mirror
 `gh.example.com`: :80 plain HTTP with Host rewrite, :443 Schannel TLS
 termination/MITM with a local `CN=github.com` leaf, :22 raw TCP relay to the
-real GitHub. It is a hosts-based reverse proxy, not a forward proxy: no CONNECT
+real GitHub. Optional routes map `github.githubassets.com`,
+`avatars.githubusercontent.com`, and `camo.githubusercontent.com` to separate
+asset mirrors. It is a hosts-based reverse proxy, not a forward proxy: no CONNECT
 (405), no upstream keep-alive reuse, HTTP/1.1 only.
 
 ## Build
@@ -18,11 +20,14 @@ real GitHub. It is a hosts-based reverse proxy, not a forward proxy: no CONNECT
   `build\http_tests.exe`. `build.bat clean` removes the executables and the
   generated `src\build_config.h`.
 - Build config: `.env` at the repo root supplies `GH_PROXY_MIRROR` (required) and
-  `GH_PROXY_TOKEN` (optional); process environment variables override `.env`.
-  `scripts/gen-build-config.ps1` turns them into `src\build_config.h`
-  (gitignored), and `common.h` exposes them as `kDefaultMirror` /
-  `kDefaultMirrorToken`. Copy `.env.example` to `.env` before building; a missing
-  mirror aborts the build. `src\build_config.h` is regenerated on every build.
+  optional `GH_PROXY_TOKEN`, `GH_PROXY_ASSETS_MIRROR` / `_TOKEN`,
+  `GH_PROXY_AVATARS_MIRROR` / `_TOKEN`, and `GH_PROXY_CAMO_MIRROR` / `_TOKEN`
+  (empty asset mirror disables that route); process environment variables
+  override `.env`. `scripts/gen-build-config.ps1` turns them into
+  `src\build_config.h` (gitignored), and `common.h` exposes them as
+  `kDefaultMirror`, `kDefaultMirrorToken`, and the per-asset constants. Copy
+  `.env.example` to `.env` before building; a missing main mirror aborts the
+  build. `src\build_config.h` is regenerated on every build.
 - `build.bat` compiles the explicit `SRCS` list and links the `LIBSRCS` list into
   both test binaries. When adding/removing a `src/*.cpp`, update both lists.
   New Win32 imports go in `LDFLAGS` (already includes ws2_32, secur32, crypt32,
@@ -39,11 +44,13 @@ the C++ tests are plain binaries using local check macros (no gtest).
 
 - `./build/unit_tests.exe` - foundation tests (log/win_util/hosts/dns/net); only
   touches `build/tmp`.
-- `./build/http_tests.exe` - HTTP head parsing, rewriting, relay (56 checks).
+- `./build/http_tests.exe` - HTTP head parsing (including Host extraction),
+  rewriting, relay (62 checks).
 - `node tests/run_e2e.js` - needs the built root `gh_proxy.exe`, Node, and Git
   for Windows `bash` + `openssl`. No admin. Creates a test `CN=github.com` cert
   in `CurrentUser\My`, runs a mock upstream on 28080/28443/28022 and the proxy on
-  18080/18443/18022, then cleans up.
+  18080/18443/18022, then cleans up. It also asserts the three optional asset
+  routes (Host/SNI rewriting) using `localhost` as their mirror.
 - `node tests/run_real_e2e.js` - needs network access to the real mirror. Uses
   `scripts/make-certs.ps1 -Scope User -SkipTrust`, high ports 18081/18444/18023,
   and does not touch hosts or the Root store.
@@ -97,13 +104,21 @@ the C++ tests are plain binaries using local check macros (no gtest).
 - Runtime TLS is Schannel only; OpenSSL is test tooling, not a product
   dependency.
 - Fixtures are asserted by tests and scripts: hosts block markers
-  (`src/hosts.cpp:11`), leaf subject `CN=github.com`, CA subject
-  `CN=gh_proxy Local Root CA (github.com)`, and `cert_state.txt` keys parsed by
-  `cert_store.cpp`. Update tests/README together if these change.
-- Requests to the exact compiled-in default mirror inject
-  `gh-token: kDefaultMirrorToken` (`common.h`, `proxy.cpp`), replacing any
-  client-supplied `gh-token`; a custom `--mirror-host` or an empty compiled token
-  gets no token. `http_tests.cpp` asserts header replacement/append behavior.
+  (`src/hosts.cpp:11`), the optional asset mapping lines in that block, leaf
+  subject `CN=github.com` with SANs for the three asset domains, CA subject
+  `CN=gh_proxy Local Root CA (github.com)`, and `cert_state.txt` keys (including
+  `LEAF_DNS_NAMES`) parsed by `cert_store.cpp`. Update tests/README together if
+  these change.
+- Requests to an exact compiled-in default mirror inject `gh-token` with that
+  route's token (`common.h`, `proxy.cpp`), replacing any client-supplied
+  `gh-token`; a custom `--mirror-host` / asset mirror override or an empty
+  compiled token gets no token. `http_tests.cpp` asserts header
+  replacement/append behavior.
+- Asset routes are selected from the client request `Host` (case-insensitive,
+  port-stripped) in `proxy.cpp`. The upstream connection, TLS SNI and rewritten
+  Host all use the asset mirror. Unknown hosts fall back to the main mirror; a
+  known asset host with no configured mirror returns 502. `--transparent` does
+  not add asset hosts and cannot route them over HTTPS.
 - Style: 2-space C++17, helpers in anonymous namespaces, errors propagated as
   `bool/int` plus `std::string* err`. User-facing CLI/log text is mostly Chinese;
   code comments and C++ test output are English.

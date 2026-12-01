@@ -27,6 +27,6 @@ bool CaTrusted(const Config& cfg, bool* trusted, std::string* err);
 // Reads %state_dir%\cert_state.txt written by make-certs.ps1.
 bool ReadState(const Config& cfg, std::string* caThumbprint, std::string* leafThumbprint,
                std::string* leafNotAfter, std::string* caPemPath, std::string* caCerPath,
-               std::string* err);
+               std::string* err, std::string* leafDnsNames = nullptr);
 
 }  // namespace cert

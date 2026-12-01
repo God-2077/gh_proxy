@@ -35,8 +35,8 @@ void PrintHelp() {
   std::puts("");
   std::puts("用法:");
   std::puts("  gh_proxy.exe [run] [选项]            启动代理（默认子命令）");
-  std::puts("  gh_proxy.exe install-hosts [选项]    仅写入 hosts（github.com -> 127.0.0.1）");
-  std::puts("  gh_proxy.exe install-cert [选项]     仅安装本地根 CA 与 CN=github.com 叶证书");
+  std::puts("  gh_proxy.exe install-hosts [选项]    仅写入 hosts（github.com 及可选资产域名 -> 127.0.0.1）");
+  std::puts("  gh_proxy.exe install-cert [选项]     仅安装本地根 CA 与 CN=github.com 叶证书（含资产域名 SAN）");
   std::puts("  gh_proxy.exe uninstall-hosts [选项]  仅移除 hosts 受管块");
   std::puts("  gh_proxy.exe uninstall-cert [选项]   仅删除本地证书（含 Root 信任）");
   std::puts("  gh_proxy.exe install [选项]          写入 hosts + 安装证书（两步合并）");
@@ -56,6 +56,22 @@ void PrintHelp() {
   }
   std::puts("  --mirror-http-port N   镜像 HTTP 端口 (默认 80)");
   std::puts("  --mirror-https-port N  镜像 HTTPS 端口 (默认 443)");
+  if (gh::kDefaultAssetsMirror[0] != '\0') {
+    std::printf("  --assets-mirror H      github.githubassets.com 镜像 (默认 %s)\n", gh::kDefaultAssetsMirror);
+  } else {
+    std::puts("  --assets-mirror H      github.githubassets.com 镜像 (可选)");
+  }
+  if (gh::kDefaultAvatarsMirror[0] != '\0') {
+    std::printf("  --avatars-mirror H     avatars.githubusercontent.com 镜像 (默认 %s)\n", gh::kDefaultAvatarsMirror);
+  } else {
+    std::puts("  --avatars-mirror H     avatars.githubusercontent.com 镜像 (可选)");
+  }
+  if (gh::kDefaultCamoMirror[0] != '\0') {
+    std::printf("  --camo-mirror H        camo.githubusercontent.com 镜像 (默认 %s)\n", gh::kDefaultCamoMirror);
+  } else {
+    std::puts("  --camo-mirror H        camo.githubusercontent.com 镜像 (可选)");
+  }
+  std::puts("  --no-assets            禁用上述三个可选资产域名路由");
   std::puts("  --sni NAME             上游 TLS SNI (默认 mirror-host)");
   std::puts("  --host-header NAME     改写后的 Host (默认 mirror-host)");
   std::puts("  --ssh-upstream H:P     22 端口转发目标 (默认 github.com:22)");
@@ -153,6 +169,17 @@ bool Parse(int argc, char** argv, Config* cfg, std::string* err) {
       if (!value(&arg) || !ParseU16(arg, &cfg->mirrorHttpPort)) { *err = "无效的 --mirror-http-port"; return false; }
     } else if (name == "--mirror-https-port") {
       if (!value(&arg) || !ParseU16(arg, &cfg->mirrorHttpsPort)) { *err = "无效的 --mirror-https-port"; return false; }
+    } else if (name == "--assets-mirror") {
+      if (!value(&cfg->assetsMirror)) return false;
+    } else if (name == "--avatars-mirror") {
+      if (!value(&cfg->avatarsMirror)) return false;
+    } else if (name == "--camo-mirror") {
+      if (!value(&cfg->camoMirror)) return false;
+    } else if (name == "--no-assets") {
+      if (!flag()) return false;
+      cfg->assetsMirror.clear();
+      cfg->avatarsMirror.clear();
+      cfg->camoMirror.clear();
     } else if (name == "--sni") {
       if (!value(&cfg->sni)) return false;
     } else if (name == "--host-header") {
